@@ -154,7 +154,3 @@ python -m pipeline.main
 **Financieros:** MRR, ticket promedio, morosidad, margen operativo, ingresos en riesgo.
 
 **Servicios:** asistencia por clase, ocupación por clase, retención por plan, costo por socio activo.
-
-## Licencia
-
-Trabajo Final de Grado, Ingeniería en Software, Universidad Siglo 21, junio de 2026.
