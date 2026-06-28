@@ -6,7 +6,7 @@ Autor: Facundo Emmanuel Montenegro  Legajo SOF02624  Cordoba, junio 2026
 
 ---
 
-## Que es Benefit
+## Qué es Benefit?
 
 Benefit es un sistema integral de gestión para el gimnasio Benefit Centro de Entrenamiento (Barrio Yofre, Córdoba, Argentina). Combina la gestión operativa diaria (socios, membresías, pagos, clases, ejercicios, asistencias) con una capa de analítica predictiva que calcula 18 KPIs en 4 dimensiones y un scoring de riesgo de deserción por socio.
 
@@ -157,4 +157,4 @@ python -m pipeline.main
 
 ## Licencia
 
-Proyecto académico — Trabajo Final de Grado, Ingeniería en Software, Universidad Siglo 21, 2026.
+Trabajo Final de Grado, Ingeniería en Software, Universidad Siglo 21, junio de 2026.
