@@ -42,9 +42,9 @@ def show():
         "FROM fact_ocupacion_horaria "
         "GROUP BY hora ORDER BY hora"
     )
+    st.divider()
+    st.markdown("##### ⏰ Ocupación por franja horaria")
     if not occ.empty:
-        st.divider()
-        st.markdown("##### ⏰ Ocupación por franja horaria")
         c1, c2 = st.columns(2)
         with c1:
             st.caption("Ocupación promedio por hora (%)")
@@ -54,15 +54,17 @@ def show():
             st.caption("Pico máximo registrado por hora (%)")
             fig = plotly_bar(occ, x="hora", y="pico", color="#f59e0b")
             st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("Sin registros de ocupación horaria. Se necesitan asistencias registradas para calcular este gráfico.")
 
     # ── Ocupación por día (última semana) ─────────────────────
     occ_hist = _q(
         "SELECT fecha, hora, ocupacion FROM fact_ocupacion_horaria "
         "ORDER BY fecha DESC, hora LIMIT 336"
     )
+    st.divider()
+    st.markdown("##### 📅 Ocupación promedio por día (últimas 2 semanas)")
     if not occ_hist.empty and "fecha" in occ_hist.columns:
-        st.divider()
-        st.markdown("##### 📅 Ocupación promedio por día (últimas 2 semanas)")
         occ_hist["fecha"] = pd.to_datetime(occ_hist["fecha"])
         occ_dia = (
             occ_hist.groupby("fecha")["ocupacion"]
@@ -73,11 +75,13 @@ def show():
         occ_dia["dia"] = occ_dia["fecha"].dt.strftime("%a %d/%m")
         fig = plotly_bar(occ_dia, x="dia", y="ocupacion", color="#22c55e")
         st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("Sin datos de ocupación diaria disponibles aún.")
 
     # ── Tendencia histórica de asistencia ─────────────────────
+    st.divider()
+    st.markdown("##### 📈 Tendencia histórica de asistencia")
     if len(hist) > 1:
-        st.divider()
-        st.markdown("##### 📈 Tendencia histórica de asistencia")
         c1, c2 = st.columns(2)
         with c1:
             if "ratio_asistencia_activos" in hist.columns:
@@ -93,6 +97,8 @@ def show():
                     hist.set_index("fecha")[["socios_que_asisten"]],
                     color=["#a855f7"],
                 )
+    else:
+        st.info("Se necesitan al menos 2 registros históricos para mostrar la tendencia.")
 
     # ── Stats de clases grupales ───────────────────────────────
     cl = _q(
@@ -100,9 +106,9 @@ def show():
         "WHERE fecha=(SELECT MAX(fecha) FROM fact_clases_stats) "
         "ORDER BY ocupacion DESC"
     )
+    st.divider()
+    st.markdown("##### 🧘 Rendimiento de clases grupales")
     if not cl.empty:
-        st.divider()
-        st.markdown("##### 🧘 Rendimiento de clases grupales")
 
         c1, c2 = st.columns(2)
         with c1:
@@ -133,3 +139,5 @@ def show():
             use_container_width=True,
             hide_index=True,
         )
+    else:
+        st.info("Sin datos de clases grupales. Se generan cuando hay reservas y asistencias registradas.")

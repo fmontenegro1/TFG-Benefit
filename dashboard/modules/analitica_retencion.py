@@ -142,6 +142,7 @@ def show():
             fig = plotly_bar(
                 m, x="risk_level", y="cantidad",
                 color_map={"alto": "#ef4444", "medio": "#f59e0b", "bajo": "#22c55e"},
+                height=240,
             )
             st.plotly_chart(fig, use_container_width=True)
 
@@ -196,5 +197,5 @@ def show():
         with c2:
             if "plan_nombre" in p.columns and "tasa_retencion" in p.columns:
                 st.caption("Retención (%) por plan")
-                fig = plotly_bar(p, x="plan_nombre", y="tasa_retencion", color="#1E90FF")
+                fig = plotly_bar(p, x="plan_nombre", y="tasa_retencion", color="#1E90FF", height=260)
                 st.plotly_chart(fig, use_container_width=True)
