@@ -399,76 +399,69 @@ def _calcular_kpis_retencion(df_metricas, tables):
     }
 
 
-def _calcular_kpis_capacidad(asistencias, config):
-    today = now_local()
-    hora_pico = 18
-    cantidad_pico = 0
-    ociosas = 0
+def reciente(fechas, dias, hoy):
+    """AUXILIAR True/False: qué fechas caen dentro de los últimos `dias` días.
 
-    if not asistencias.empty and "fecha_hora" in asistencias.columns:
-        fechas_asist = series_to_local(asistencias["fecha_hora"])
-        asistencias_ultimo_mes = asistencias[fechas_asist >= today - timedelta(days=config["ventana_dias"])]
-        if not asistencias_ultimo_mes.empty:
-            fechas_ultimo_mes = series_to_local(asistencias_ultimo_mes["fecha_hora"])
-            dias_unicos = fechas_ultimo_mes.dt.date.nunique()
-            conteo_por_hora = fechas_ultimo_mes.dt.hour.value_counts()
-            hora_pico = int(conteo_por_hora.idxmax())
-            cantidad_pico = int(conteo_por_hora.max())
-            for h in range(config["hora_apertura"], config["hora_cierre"]):
-                cnt = int((fechas_ultimo_mes.dt.hour == h).sum())
-                if (cnt / max(dias_unicos, 1)) / config["capacidad_maxima"] < config["umbral_hora_ociosa"]:
-                    ociosas += 1
+    Resuelve la parte técnica una sola vez: pasa las fechas a hora local de
+    Córdoba y trata las fechas vacías o inválidas como fuera del período.
+    """
+    return series_to_local(fechas) >= hoy - timedelta(days=dias)
+
+
+def suma(df, columna):
+    """ AUXILIAR Suma de una columna numérica; 0 si no hay filas."""
+    return float(df[columna].astype(float).sum()) if not df.empty else 0.0
+
+
+def _calcular_kpis_capacidad(asistencias, config):
+    hoy = now_local()
+    asist = asistencias[reciente(asistencias["fecha_hora"], config["ventana_dias"], hoy)]
+    if asist.empty:
+        return {"pico_demanda_hora": 18, "pico_demanda_cantidad": 0, "horas_capacidad_ociosa": 0}
+
+    fechas = series_to_local(asist["fecha_hora"])
+    dias_con_actividad = fechas.dt.date.nunique()
+    checkins_por_hora = fechas.dt.hour.value_counts()
+
+    # Ocupación de cada hora del horario de apertura = promedio diario de ingresos / capacidad
+    horario = range(config["hora_apertura"], config["hora_cierre"])
+    ocupacion = checkins_por_hora.reindex(horario, fill_value=0) / dias_con_actividad / config["capacidad_maxima"]
 
     return {
-        "pico_demanda_hora": hora_pico,
-        "pico_demanda_cantidad": cantidad_pico,
-        "horas_capacidad_ociosa": ociosas,
+        "pico_demanda_hora":      int(checkins_por_hora.idxmax()),
+        "pico_demanda_cantidad":  int(checkins_por_hora.max()),
+        "horas_capacidad_ociosa": int((ocupacion < config["umbral_hora_ociosa"]).sum()),
     }
 
 
 def _calcular_kpis_financieros(pagos, gastos, membresias_activas, df_metricas):
-    total = len(df_metricas)
-    socios_riesgo = int((df_metricas["risk_level"] == "alto").sum())
-    asisten = int(df_metricas["asistio_ultimo_mes"].sum())
-    today = now_local()
+    hoy = now_local()
+    socios_activos = max(len(df_metricas), 1)
+    socios_riesgo_alto = int((df_metricas["risk_level"] == "alto").sum())
+    socios_que_asisten = max(int(df_metricas["asistio_ultimo_mes"].sum()), 1)
 
-    mrr = float(membresias_activas["precio_pactado"].astype(float).sum()) if not membresias_activas.empty and "precio_pactado" in membresias_activas.columns else 0.0
+    # Datos del período (últimos 30 días)
+    cobrado_30d = suma(pagos[(pagos["estado"] == "pagado") & reciente(pagos["fecha_pago"], 30, hoy)], "monto")
+    gastos_mes = suma(gastos[reciente(gastos["fecha"], 30, hoy) | (gastos["recurrente"] == True)], "monto")
 
-    ing_mes = 0.0
-    if not pagos.empty and "fecha_pago" in pagos.columns:
-        fechas_pago = pd.to_datetime(pagos["fecha_pago"], errors="coerce")
-        if fechas_pago.dt.tz is None:
-            fechas_pago = fechas_pago.dt.tz_localize(TZ_LOCAL)
-        pagos_mes = pagos[(pagos["estado"] == "pagado") & (fechas_pago >= today - timedelta(days=30))]
-        if not pagos_mes.empty:
-            ing_mes = float(pagos_mes["monto"].astype(float).sum())
-
-    ticket = round(ing_mes / max(total, 1), 2)
-    morosidad = round(int(df_metricas["tiene_deuda"].sum()) / max(total, 1), 4)
-
-    g_mes = 0.0
-    if not gastos.empty:
-        fechas_gasto = pd.to_datetime(gastos["fecha"], errors="coerce")
-        if fechas_gasto.dt.tz is None:
-            fechas_gasto = fechas_gasto.dt.tz_localize(TZ_LOCAL)
-        gastos_periodo = gastos[(fechas_gasto >= today - timedelta(days=30)) | (gastos["recurrente"] == True)]
-        if not gastos_periodo.empty:
-            g_mes = float(gastos_periodo["monto"].astype(float).sum())
-
-    ing_calc = max(ing_mes, mrr)
-    margen = round((ing_calc - g_mes) / max(ing_calc, 1), 4)
-    ing_riesgo = round(mrr * (socios_riesgo / max(total, 1)), 2)
-    costo_sa = round(g_mes / max(asisten, 1), 2)
+    # KPIs financieros
+    mrr = suma(membresias_activas, "precio_pactado")
+    ingresos = max(cobrado_30d, mrr)
+    ticket_promedio = cobrado_30d / socios_activos
+    morosidad = int(df_metricas["tiene_deuda"].sum()) / socios_activos
+    margen = (ingresos - gastos_mes) / max(ingresos, 1)
+    ingresos_en_riesgo = mrr * socios_riesgo_alto / socios_activos
+    costo_por_socio = gastos_mes / socios_que_asisten
 
     return {
-        "mrr": mrr,
-        "ticket_promedio": ticket,
-        "tasa_morosidad": morosidad,
-        "margen_operativo": margen,
-        "ingresos_en_riesgo": ing_riesgo,
-        "costo_por_socio_activo": costo_sa,
-        "gastos_totales_mes": g_mes,
-        "ingresos_totales_mes": ing_calc,
+        "mrr":                    mrr,
+        "ticket_promedio":        round(ticket_promedio, 2),
+        "tasa_morosidad":         round(morosidad, 4),
+        "margen_operativo":       round(margen, 4),
+        "ingresos_en_riesgo":     round(ingresos_en_riesgo, 2),
+        "costo_por_socio_activo": round(costo_por_socio, 2),
+        "gastos_totales_mes":     gastos_mes,
+        "ingresos_totales_mes":   ingresos,
     }
 
 
