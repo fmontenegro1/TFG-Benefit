@@ -400,7 +400,7 @@ def _calcular_kpis_retencion(df_metricas, tables):
 
 
 def reciente(fechas, dias, hoy):
-    """AUXILIAR True/False: qué fechas caen dentro de los últimos `dias` días.
+    """Máscara True/False: qué fechas caen dentro de los últimos `dias` días.
 
     Resuelve la parte técnica una sola vez: pasa las fechas a hora local de
     Córdoba y trata las fechas vacías o inválidas como fuera del período.
@@ -409,19 +409,27 @@ def reciente(fechas, dias, hoy):
 
 
 def suma(df, columna):
-    """ AUXILIAR Suma de una columna numérica; 0 si no hay filas."""
+    """Suma de una columna numérica; 0 si no hay filas."""
     return float(df[columna].astype(float).sum()) if not df.empty else 0.0
 
 
-def _calcular_kpis_capacidad(asistencias, config):
-    hoy = now_local()
-    asist = asistencias[reciente(asistencias["fecha_hora"], config["ventana_dias"], hoy)]
-    if asist.empty:
-        return {"pico_demanda_hora": 18, "pico_demanda_cantidad": 0, "horas_capacidad_ociosa": 0}
+def _checkins_por_hora(asistencias, config):
+    """Check-ins por hora del día en la ventana de análisis y cantidad de días con actividad.
 
+    Base común del KPI de capacidad y de la ocupación por hora. Devuelve
+    (serie hora -> cantidad, días con actividad), o (None, 0) si no hubo asistencias.
+    """
+    asist = asistencias[reciente(asistencias["fecha_hora"], config["ventana_dias"], now_local())]
+    if asist.empty:
+        return None, 0
     fechas = series_to_local(asist["fecha_hora"])
-    dias_con_actividad = fechas.dt.date.nunique()
-    checkins_por_hora = fechas.dt.hour.value_counts()
+    return fechas.dt.hour.value_counts(), fechas.dt.date.nunique()
+
+
+def _calcular_kpis_capacidad(asistencias, config):
+    checkins_por_hora, dias_con_actividad = _checkins_por_hora(asistencias, config)
+    if checkins_por_hora is None:
+        return {"pico_demanda_hora": 18, "pico_demanda_cantidad": 0, "horas_capacidad_ociosa": 0}
 
     # Ocupación de cada hora del horario de apertura = promedio diario de ingresos / capacidad
     horario = range(config["hora_apertura"], config["hora_cierre"])
@@ -465,6 +473,59 @@ def _calcular_kpis_financieros(pagos, gastos, membresias_activas, df_metricas):
     }
 
 
+def _calcular_kpis_servicios(tables, config):
+    """KPIs que no son un solo número sino una tabla: por hora, por clase y por plan."""
+    # Ocupación por hora: promedio diario de ingresos en cada hora / capacidad del gimnasio
+    checkins_por_hora, dias_con_actividad = _checkins_por_hora(tables["asistencias"], config)
+    if checkins_por_hora is None:
+        ocupacion_horaria = pd.DataFrame()
+    else:
+        horario = range(config["hora_apertura"], config["hora_cierre"])
+        promedio = (checkins_por_hora.reindex(horario, fill_value=0) / dias_con_actividad).round().astype(int)
+        ocupacion_horaria = pd.DataFrame({
+            "hora": promedio.index,
+            "asistencias": promedio.values,
+            "capacidad_maxima": config["capacidad_maxima"],
+            "ocupacion": (promedio / config["capacidad_maxima"]).round(4).values,
+        })
+
+    # Por clase: asistencias promedio por fecha dictada / capacidad de la clase
+    clases, reservas = tables["clases"], tables["reservas_clases"]
+    if clases.empty or reservas.empty:
+        clases_stats = pd.DataFrame()
+    else:
+        asistidas = reservas[reservas["estado"] == "asistio"].groupby("clase_id").agg(
+            asistencias=("id", "size"), fechas_dictadas=("fecha", "nunique"))
+        c = clases.merge(asistidas, left_on="id", right_index=True, how="left").fillna(
+            {"asistencias": 0, "fechas_dictadas": 0})
+        promedio = (c["asistencias"] / c["fechas_dictadas"].clip(lower=1)).round(1)
+        clases_stats = pd.DataFrame({
+            "clase_nombre": c["nombre"],
+            "asistencia_promedio": promedio,
+            "capacidad": c["capacidad"].astype(int),
+            "ocupacion": (promedio / c["capacidad"].clip(lower=1)).round(4),
+        })
+
+    # Por plan: membresías del plan que siguen activas / membresías totales del plan
+    membresias, planes = tables["membresias"], tables["planes"]
+    if membresias.empty or planes.empty:
+        retencion_plan = pd.DataFrame()
+    else:
+        por_plan = membresias.assign(activa=membresias["estado"] == "activa").groupby("plan_id").agg(
+            socios_total=("id", "size"), socios_renovaron=("activa", "sum"))
+        p = planes.merge(por_plan, left_on="id", right_index=True, how="left").fillna(
+            {"socios_total": 0, "socios_renovaron": 0})
+        retencion_plan = pd.DataFrame({
+            "plan_id": p["id"].astype(str),
+            "plan_nombre": p["nombre"],
+            "socios_total": p["socios_total"].astype(int),
+            "socios_renovaron": p["socios_renovaron"].astype(int),
+            "tasa_retencion": (p["socios_renovaron"] / p["socios_total"].clip(lower=1)).round(4),
+        })
+
+    return ocupacion_horaria, clases_stats, retencion_plan
+
+
 def load_to_warehouse(df_metricas, tables):
     logger.info("ETAPA 6 — LOAD (DuckDB)")
     con = duckdb.connect(DUCKDB_PATH)
@@ -476,10 +537,11 @@ def load_to_warehouse(df_metricas, tables):
     con.execute("CREATE TABLE IF NOT EXISTS fact_retencion_plan (fecha DATE, plan_id VARCHAR, plan_nombre VARCHAR, socios_total INTEGER, socios_renovaron INTEGER, tasa_retencion FLOAT)")
     con.execute("CREATE TABLE IF NOT EXISTS gastos_mensuales (fecha DATE, categoria VARCHAR, concepto VARCHAR, monto FLOAT, recurrente BOOLEAN)")
 
+    # Se borra lo calculado hoy: el pipeline se puede re-ejecutar en el día sin duplicar
     td = date.today().isoformat()
-    con.execute(f"DELETE FROM fact_socio_metricas WHERE fecha_calculo = '{td}'")
-    for t in ["fact_kpis_diarios", "fact_ocupacion_horaria", "fact_clases_stats", "fact_retencion_plan", "gastos_mensuales"]:
-        con.execute(f"DELETE FROM {t} WHERE fecha = '{td}'")
+    con.execute("DELETE FROM fact_socio_metricas WHERE fecha_calculo = ?", [td])
+    for tabla in ["fact_kpis_diarios", "fact_ocupacion_horaria", "fact_clases_stats", "fact_retencion_plan", "gastos_mensuales"]:
+        con.execute(f"DELETE FROM {tabla} WHERE fecha = ?", [td])
 
     # Métricas por socio
     dl = df_metricas.copy()
@@ -507,54 +569,15 @@ def load_to_warehouse(df_metricas, tables):
         f"Riesgo {kpis_retencion['socios_en_riesgo']}"
     )
 
-    # Ocupación horaria
-    asist = tables.get("asistencias", pd.DataFrame())
-    today = now_local()
-    if not asist.empty and "fecha_hora" in asist.columns:
-        fechas_asist = series_to_local(asist["fecha_hora"])
-        asistencias_ultimo_mes = asist[fechas_asist >= today - timedelta(days=GYM_CONFIG["ventana_dias"])]
-        if not asistencias_ultimo_mes.empty:
-            fechas_ultimo_mes = series_to_local(asistencias_ultimo_mes["fecha_hora"])
-            dias_unicos = fechas_ultimo_mes.dt.date.nunique()
-            rows = []
-            for h in range(GYM_CONFIG["hora_apertura"], GYM_CONFIG["hora_cierre"]):
-                cnt = int((fechas_ultimo_mes.dt.hour == h).sum())
-                avg = round(cnt / max(dias_unicos, 1))
-                occ = round(avg / GYM_CONFIG["capacidad_maxima"], 4)
-                rows.append({"fecha": td, "hora": h, "asistencias": avg, "capacidad_maxima": GYM_CONFIG["capacidad_maxima"], "ocupacion": occ})
-            occ_df = pd.DataFrame(rows)
-            con.execute("INSERT INTO fact_ocupacion_horaria BY NAME SELECT * FROM occ_df")
-            logger.info(f"  fact_ocupacion_horaria: {len(rows)} franjas")
-
-    # Stats por clase
-    clases = tables.get("clases", pd.DataFrame())
-    reservas = tables.get("reservas_clases", pd.DataFrame())
-    if not clases.empty and not reservas.empty:
-        clases_rows = []
-        for _, clase in clases.iterrows():
-            rc = reservas[(reservas["clase_id"] == clase["id"]) & (reservas["estado"] == "asistio")] if "estado" in reservas.columns else pd.DataFrame()
-            fechas_unicas = rc["fecha"].nunique() if not rc.empty else 0
-            avg = round(len(rc) / max(fechas_unicas, 1), 1)
-            clases_rows.append({"fecha": td, "clase_nombre": clase["nombre"], "asistencia_promedio": avg, "capacidad": int(clase["capacidad"]), "ocupacion": round(avg / max(int(clase["capacidad"]), 1), 4)})
-        if clases_rows:
-            cls_df = pd.DataFrame(clases_rows)
-            con.execute("INSERT INTO fact_clases_stats BY NAME SELECT * FROM cls_df")
-            logger.info(f"  fact_clases_stats: {len(clases_rows)} clases")
-
-    # Retención por plan
-    memb_all = tables.get("membresias", pd.DataFrame())
-    planes = tables.get("planes", pd.DataFrame())
-    if not memb_all.empty and not planes.empty:
-        planes_rows = []
-        for _, plan in planes.iterrows():
-            membresias_plan = memb_all[memb_all["plan_id"] == plan["id"]]
-            total_plan = len(membresias_plan)
-            activas_plan = len(membresias_plan[membresias_plan["estado"] == "activa"])
-            planes_rows.append({"fecha": td, "plan_id": str(plan["id"]), "plan_nombre": plan["nombre"], "socios_total": total_plan, "socios_renovaron": activas_plan, "tasa_retencion": round(activas_plan / max(total_plan, 1), 4)})
-        if planes_rows:
-            plan_df = pd.DataFrame(planes_rows)
-            con.execute("INSERT INTO fact_retencion_plan BY NAME SELECT * FROM plan_df")
-            logger.info(f"  fact_retencion_plan: {len(planes_rows)} planes")
+    # KPIs de servicios (tablas por hora, por clase y por plan)
+    ocupacion_horaria, clases_stats, retencion_plan = _calcular_kpis_servicios(tables, GYM_CONFIG)
+    for tabla, datos in [("fact_ocupacion_horaria", ocupacion_horaria),
+                         ("fact_clases_stats", clases_stats),
+                         ("fact_retencion_plan", retencion_plan)]:
+        if not datos.empty:
+            datos = datos.assign(fecha=td)
+            con.execute(f"INSERT INTO {tabla} BY NAME SELECT * FROM datos")
+            logger.info(f"  {tabla}: {len(datos)} registros")
 
     # Gastos mensuales (para gráficos de distribución por categoría)
     gastos_raw = tables.get("gastos", pd.DataFrame())

@@ -13,7 +13,8 @@ from app.models import Usuario, Socio
 
 settings = get_settings()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-security = HTTPBearer()
+# auto_error=False: sin header se responde 401 (no autenticado) en lugar del 403 por defecto
+security = HTTPBearer(auto_error=False)
 
 
 def hash_password(password: str) -> str:
@@ -38,15 +39,18 @@ def decode_token(token: str) -> dict:
 
 
 async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
     db: AsyncSession = Depends(get_db),
 ) -> Usuario:
+    if credentials is None:
+        raise HTTPException(status_code=401, detail="No autenticado: falta el token")
     payload = decode_token(credentials.credentials)
-    user_id = payload.get("sub")
-    if not user_id:
+    try:
+        user_id = UUID(payload.get("sub", ""))
+    except ValueError:
         raise HTTPException(status_code=401, detail="Token inválido")
 
-    result = await db.execute(select(Usuario).where(Usuario.id == UUID(user_id)))
+    result = await db.execute(select(Usuario).where(Usuario.id == user_id))
     user = result.scalar_one_or_none()
     if not user or not user.activo:
         raise HTTPException(status_code=401, detail="Usuario no encontrado o inactivo")

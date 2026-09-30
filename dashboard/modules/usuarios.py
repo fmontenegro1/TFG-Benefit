@@ -1,6 +1,8 @@
 """Gestión de usuarios — Crear, editar roles y desactivar cuentas (solo admin)."""
 import streamlit as st
 
+from modules.utils import detalle_error
+
 ROLES = ["admin", "recepcionista", "entrenador", "socio"]
 
 ROLE_BADGES = {
@@ -151,7 +153,7 @@ def show(api_get, api_post, api_patch):
                         st.success(f"✅ Usuario **{nombre}** creado con rol **{rol}**")
                         st.balloons()
                     elif rr:
-                        st.error(rr.json().get("detail", "Error al crear usuario"))
+                        st.error(detalle_error(rr, "Error al crear usuario"))
                     else:
                         st.error("Sin respuesta del servidor.")
 

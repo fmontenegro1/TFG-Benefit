@@ -98,3 +98,64 @@ DIF_BADGE = {
     "intermedio": ("badge-pending", "🟡"),
     "avanzado": ("badge-inactive", "🔴"),
 }
+
+
+# ═══════════════════════════════════════════════════════════
+# Bloques reutilizables para armar pantallas nuevas
+# ═══════════════════════════════════════════════════════════
+def detalle_error(r, defecto="Error"):
+    """Mensaje legible de una respuesta de la API (incluye los errores 422 de Pydantic)."""
+    if r is None:
+        return "Sin respuesta del servidor"
+    try:
+        detail = r.json().get("detail", defecto)
+    except Exception:
+        return r.text or defecto
+    if isinstance(detail, list):  # 422: lista de errores de validación
+        return "; ".join(f"{'.'.join(str(x) for x in d.get('loc', [])[1:])}: {d.get('msg', '')}" for d in detail)
+    return str(detail)
+
+
+def tarjetas_kpi(fila, tarjetas):
+    """Muestra una fila de tarjetas st.metric.
+
+    fila: registro con los valores (p. ej. la última fila de fact_kpis_diarios).
+    tarjetas: lista de (título, columna, formato, ayuda); formato de Python, p. ej. "{:.1%}" o "${:,.0f}".
+    """
+    columnas = st.columns(len(tarjetas))
+    for col, (titulo, campo, formato, ayuda) in zip(columnas, tarjetas):
+        col.metric(titulo, formato.format(fila[campo]), help=ayuda)
+
+
+def pantalla_listado(api_get, endpoint, titulo, columnas, monto=None, agrupar_por=None, params=None):
+    """Pantalla estándar: trae un listado de la API y muestra total, gráfico y tabla.
+
+    endpoint: ruta de la API, p. ej. "/api/gastos".
+    columnas: dict {campo_de_la_api: "Título de columna"} en el orden a mostrar.
+    monto: campo numérico a totalizar (opcional).
+    agrupar_por: campo por el cual graficar la suma de `monto` (opcional).
+    """
+    import pandas as pd
+
+    st.markdown(f"##### {titulo}")
+    r = api_get(endpoint, params=params)
+    if not r or r.status_code != 200:
+        st.error(f"No se pudieron cargar los datos: {detalle_error(r)}")
+        return None
+    datos = r.json()
+    df = pd.DataFrame(datos.get("items", datos) if isinstance(datos, dict) else datos)
+    if df.empty:
+        st.info("No hay registros.")
+        return df
+
+    if monto:
+        df[monto] = df[monto].astype(float)  # la API envía los Decimal como texto
+        c1, c2 = st.columns(2)
+        c1.metric("Registros", len(df))
+        c2.metric("Total", f"${df[monto].sum():,.0f}")
+        if agrupar_por:
+            resumen = df.groupby(agrupar_por, as_index=False)[monto].sum()
+            st.plotly_chart(plotly_bar(resumen, x=agrupar_por, y=monto), use_container_width=True)
+
+    st.dataframe(df[list(columnas)].rename(columns=columnas), use_container_width=True, hide_index=True)
+    return df

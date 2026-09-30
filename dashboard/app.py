@@ -478,8 +478,13 @@ def show_login():
                     st.session_state.token = d["access_token"]
                     st.session_state.user = d["user"]
                     st.rerun()
+                elif r is not None and r.status_code == 422:
+                    st.error("El email no tiene un formato válido")
+                elif r is not None and r.status_code in (401, 403):
+                    # 401: email o contraseña incorrectos · 403: usuario desactivado
+                    st.error(r.json().get("detail", "Credenciales incorrectas"))
                 else:
-                    st.error("Credenciales incorrectas")
+                    st.error("No se pudo conectar con el servidor")
 
 
 # ═══════════════════════════════════════════════════════════
