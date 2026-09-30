@@ -1,34 +1,36 @@
-"""Helper para conectar a DuckDB buscando el archivo en varias rutas posibles."""
+"""Acceso de solo lectura al warehouse DuckDB generado por el ETL."""
+import os
+from pathlib import Path
+
 import duckdb
 import pandas as pd
-import os
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
 
 
 def get_duckdb_path():
-    """Busca el archivo warehouse.duckdb en varias ubicaciones."""
-    paths = [
-        os.getenv("DUCKDB_PATH", ""),
-        "./warehouse.duckdb",
-        "../warehouse.duckdb",
-        "../etl/warehouse.duckdb",
-        "../dashboard/warehouse.duckdb",
-        "/data/warehouse.duckdb",
+    """Ruta del warehouse: DUCKDB_PATH del .env (relativa a la raíz del repo)."""
+    candidatos = [
+        ROOT_DIR / os.getenv("DUCKDB_PATH", "etl/warehouse.duckdb"),
+        ROOT_DIR / "etl" / "warehouse.duckdb",
     ]
-    for p in paths:
-        if p and os.path.exists(p):
-            return p
+    for p in candidatos:
+        if p.exists():
+            return str(p)
     return None
 
 
 def query(sql):
-    """Ejecuta una query en DuckDB y retorna un DataFrame."""
+    """Ejecuta una consulta en DuckDB y devuelve un DataFrame (vacío si no hay warehouse)."""
     path = get_duckdb_path()
     if not path:
         return pd.DataFrame()
     try:
         con = duckdb.connect(path, read_only=True)
-        result = con.execute(sql).fetchdf()
-        con.close()
-        return result
-    except Exception:
+        try:
+            return con.execute(sql).fetchdf()
+        finally:
+            con.close()
+    except duckdb.Error:
+        # Tabla inexistente (ETL todavía no ejecutado) o archivo en uso por el ETL
         return pd.DataFrame()

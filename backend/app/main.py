@@ -5,14 +5,17 @@ Sistema de gestión y analítica predictiva para gimnasios.
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.config import get_settings
 from app.database import engine, Base
 from app.routers import auth, socios, planes, membresias, asistencias, pagos, clases, gastos, ejercicios
-from app.routers import configuracion
+from app.routers import configuracion, notificaciones
+
+settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: crear tablas (en prod usar Alembic)
+    # Startup: crea las tablas que no existan (create_all no modifica tablas existentes)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
@@ -29,7 +32,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -46,6 +49,7 @@ app.include_router(clases.router, prefix="/api/clases", tags=["Clases"])
 app.include_router(gastos.router, prefix="/api/gastos", tags=["Gastos"])
 app.include_router(ejercicios.router, prefix="/api/ejercicios", tags=["Ejercicios y rutinas"])
 app.include_router(configuracion.router, prefix="/api/configuracion", tags=["Configuración"])
+app.include_router(notificaciones.router, prefix="/api/notificaciones", tags=["Notificaciones"])
 
 
 @app.get("/api/health")

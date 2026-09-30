@@ -2,6 +2,21 @@
 import streamlit as st
 from datetime import date
 
+METODOS_PAGO = ["efectivo", "transferencia", "debito", "credito", "mercadopago"]
+
+
+def _detalle_error(r, defecto="Error"):
+    """Mensaje legible a partir de la respuesta de la API (incluye errores 422 de Pydantic)."""
+    if r is None:
+        return "Sin respuesta del servidor"
+    try:
+        detail = r.json().get("detail", defecto)
+    except Exception:
+        return r.text or defecto
+    if isinstance(detail, list):
+        return "; ".join(str(d.get("msg", d)) for d in detail)
+    return str(detail)
+
 
 def show(api_get, api_post, api_patch):
     tab_m, tab_p, tab_np = st.tabs(["📋 Membresías", "💵 Pagos", "➕ Registrar pago"])
@@ -115,11 +130,12 @@ def show(api_get, api_post, api_patch):
                     sid = str(m.get("socio_id", ""))
                     nombre_socio = socios_map.get(sid) or f"ID {sid[:8]}…"
                     with st.container(border=True):
-                        c1, c2, c3, c4 = st.columns([2, 2, 1.5, 1])
+                        c1, c2, c3, c4, c5 = st.columns([2, 2, 1.2, 1, 1.2])
                         with c1:
                             c1.markdown(f"**{nombre_socio}**")
                         with c2:
-                            c2.caption(f"📅 {m['fecha_inicio']} → {m['fecha_fin']}")
+                            plan_nombre = (m.get("plan") or {}).get("nombre", "")
+                            c2.caption(f"📅 {m['fecha_inicio']} → {m['fecha_fin']}  ·  {plan_nombre}")
                         with c3:
                             c3.markdown(f"**${float(m['precio_pactado']):,.0f}**")
                         with c4:
@@ -127,6 +143,14 @@ def show(api_get, api_post, api_patch):
                                 '<span class="badge badge-active">Vigente</span>',
                                 unsafe_allow_html=True,
                             )
+                        with c5:
+                            if c5.button("🔄 Renovar", key=f"ren_{m['id']}"):
+                                r_ren = api_patch(f"/api/membresias/{m['id']}/renovar")
+                                if r_ren and r_ren.status_code == 200:
+                                    st.success(f"Renovada hasta {r_ren.json()['fecha_fin']}")
+                                    st.rerun()
+                                else:
+                                    st.error(_detalle_error(r_ren))
             else:
                 msg = (
                     "No hay membresías que coincidan con la búsqueda."
@@ -186,7 +210,7 @@ def show(api_get, api_post, api_patch):
                         "vencido": "badge-inactive",
                     }
                     with st.container(border=True):
-                        c1, c2, c3, c4, c5 = st.columns([2, 1.5, 1.5, 1.5, 1.5])
+                        c1, c2, c3, c4, c5, c6 = st.columns([2, 1.3, 1.5, 1.2, 1.5, 1.5])
                         c1.markdown(f"**{nombre_p}**")
                         c2.markdown(f"**${float(p['monto']):,.0f}**")
                         c3.caption(f"Vence: {p['fecha_vencimiento']}")
@@ -195,13 +219,24 @@ def show(api_get, api_post, api_patch):
                             unsafe_allow_html=True,
                         )
                         if estado in ("pendiente", "vencido"):
-                            if c5.button("✅ Marcar pagado", key=f"py_{p['id']}"):
+                            metodo_cobro = c5.selectbox(
+                                "Método", METODOS_PAGO, key=f"met_{p['id']}", label_visibility="collapsed"
+                            )
+                            if c6.button("✅ Marcar pagado", key=f"py_{p['id']}"):
                                 r2 = api_patch(
                                     f"/api/pagos/{p['id']}",
-                                    json={"estado": "pagado", "fecha_pago": str(date.today())},
+                                    json={
+                                        "estado": "pagado",
+                                        "fecha_pago": str(date.today()),
+                                        "metodo_pago": metodo_cobro,
+                                    },
                                 )
                                 if r2 and r2.status_code == 200:
                                     st.rerun()
+                                else:
+                                    st.error(_detalle_error(r2))
+                        elif p.get("metodo_pago"):
+                            c5.caption(f"💳 {p['metodo_pago']}")
             else:
                 msg = (
                     "No hay pagos que coincidan con la búsqueda."
@@ -231,11 +266,8 @@ def show(api_get, api_post, api_patch):
                 )
                 c1, c2 = st.columns(2)
                 with c1:
-                    monto = st.number_input("Monto ($)", value=14000.0, step=500.0)
-                    metodo = st.selectbox(
-                        "Método de pago",
-                        ["efectivo", "transferencia", "debito", "mercadopago"],
-                    )
+                    monto = st.number_input("Monto ($)", min_value=1.0, value=14000.0, step=500.0)
+                    metodo = st.selectbox("Método de pago", METODOS_PAGO)
                 with c2:
                     fv = st.date_input("Fecha vencimiento", value=date.today())
                     concepto = st.text_input("Concepto", value="Membresía mensual")
@@ -257,6 +289,6 @@ def show(api_get, api_post, api_patch):
                     if r and r.status_code == 201:
                         st.success(f"✅ ${monto:,.0f} registrado para {socio['nombre']}")
                     else:
-                        st.error("Error al registrar el pago")
+                        st.error(f"Error al registrar el pago: {_detalle_error(r)}")
         else:
             st.warning("No hay socios registrados para registrar pagos.")

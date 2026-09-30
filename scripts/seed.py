@@ -1,26 +1,40 @@
 """
-Script de seed: crea usuario admin y datos de demo.
-Ejecutar: python scripts/seed.py
+Script de seed: crea usuarios de los 4 roles, parámetros de configuración y
+datos de demostración con fechas relativas al día de ejecución.
+Ejecutar desde la raíz del repo: python scripts/seed.py
 """
 import os
+import random
 import sys
+import unicodedata
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from uuid import uuid4
+from pathlib import Path
 
+from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-# Add parent to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
+ROOT_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT_DIR / ".env")
+sys.path.insert(0, str(ROOT_DIR / "backend"))
 from app.database import Base
-from app.models import Usuario, Socio, Plan, Membresia, Asistencia, Pago, Clase, Gasto, Configuracion
+from app.models import (
+    Usuario, Socio, Plan, Membresia, Asistencia, Pago, Clase, ReservaClase, Gasto,
+    Configuracion, Ejercicio, PlanEjercicio,
+)
 from app.auth import hash_password
 
-DATABASE_URL = os.getenv("DATABASE_URL_SYNC", "postgresql://postgres:admin@localhost:5432/benefit")
+DATABASE_URL = os.getenv("DATABASE_URL_SYNC")
+if not DATABASE_URL:
+    sys.exit("Falta DATABASE_URL_SYNC en el archivo .env (ver .env.example)")
 
 engine = create_engine(DATABASE_URL)
 Base.metadata.create_all(engine)
+
+
+def _sin_acentos(texto: str) -> str:
+    return unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
 
 
 def _seed_configuracion(db):
@@ -40,8 +54,8 @@ def _seed_configuracion(db):
         ("bonus_asistencia_reciente", "12", "Puntos que se restan del score cuando el socio asistió en los últimos 2 días", "scoring"),
         ("peso_vencimiento_hoy",      "15", "Puntos que se suman al score cuando la membresía ya está vencida", "scoring"),
         ("peso_deuda",                "10", "Puntos que se suman al score cuando el socio tiene deuda pendiente", "scoring"),
-        ("umbral_riesgo_alto",        "70", "Score mínimo para clasificar al socio como riesgo alto de deserción", "scoring"),
-        ("umbral_riesgo_medio",       "40", "Score mínimo para clasificar al socio como riesgo medio de deserción", "scoring"),
+        ("umbral_riesgo_alto",        "70", "Riesgo alto cuando el score es mayor a este valor", "scoring"),
+        ("umbral_riesgo_medio",       "40", "Riesgo medio cuando el score es mayor a este valor (y no supera el umbral alto)", "scoring"),
     ]
     claves_existentes = {c.clave for c in db.query(Configuracion).all()}
     nuevos = [
@@ -72,7 +86,7 @@ def seed():
         # ===== ADMIN USER =====
         admin = Usuario(
             email="admin@benefit.com",
-            password_hash=hash_password("admin123"),
+            password_hash=hash_password("Admin2026!"),
             nombre="Administrador",
             rol="admin",
         )
@@ -80,7 +94,7 @@ def seed():
 
         recep = Usuario(
             email="recepcion@benefit.com",
-            password_hash=hash_password("recep123"),
+            password_hash=hash_password("Recep2026!"),
             nombre="María Recepción",
             rol="recepcionista",
         )
@@ -88,7 +102,7 @@ def seed():
 
         trainer = Usuario(
             email="trainer@benefit.com",
-            password_hash=hash_password("trainer123"),
+            password_hash=hash_password("Trainer2026!"),
             nombre="Carlos Entrenador",
             rol="entrenador",
         )
@@ -113,18 +127,42 @@ def seed():
             Clase(nombre="CrossFit", instructor_id=trainer.id, dia_semana=4, hora_inicio=datetime.strptime("19:00", "%H:%M").time(), hora_fin=datetime.strptime("20:00", "%H:%M").time(), capacidad=22),
         ]
         db.add_all(clases)
+        db.flush()
+
+        # Fechas relativas: la demo se ve igual sin importar el día en que se ejecute
+        today = date.today()
+        inicio_mes = today.replace(day=1)
 
         # ===== GASTOS =====
         gastos = [
-            Gasto(concepto="Alquiler local", categoria="alquiler", monto=Decimal("180000"), fecha=date(2026, 3, 1), recurrente=True),
-            Gasto(concepto="Sueldos staff", categoria="sueldos", monto=Decimal("120000"), fecha=date(2026, 3, 1), recurrente=True),
-            Gasto(concepto="Electricidad", categoria="servicios", monto=Decimal("35000"), fecha=date(2026, 3, 1), recurrente=True),
-            Gasto(concepto="Internet", categoria="servicios", monto=Decimal("15000"), fecha=date(2026, 3, 1), recurrente=True),
+            Gasto(concepto="Alquiler local", categoria="alquiler", monto=Decimal("180000"), fecha=inicio_mes, recurrente=True),
+            Gasto(concepto="Sueldos staff", categoria="sueldos", monto=Decimal("120000"), fecha=inicio_mes, recurrente=True),
+            Gasto(concepto="Electricidad", categoria="servicios", monto=Decimal("35000"), fecha=inicio_mes, recurrente=True),
+            Gasto(concepto="Internet", categoria="servicios", monto=Decimal("15000"), fecha=inicio_mes, recurrente=True),
         ]
         db.add_all(gastos)
 
+        # ===== EJERCICIOS Y RUTINA DEL PLAN MUSCULACIÓN =====
+        ejercicios = [
+            Ejercicio(nombre="Press de banca plano", grupo_muscular="pecho", dificultad="intermedio",
+                      equipamiento="Barra, banco plano", video_url="https://www.youtube.com/watch?v=rT7DgCr-3pg"),
+            Ejercicio(nombre="Sentadilla con barra", grupo_muscular="piernas", dificultad="intermedio",
+                      equipamiento="Barra, rack", video_url="https://www.youtube.com/watch?v=ultWZbUMPL8"),
+            Ejercicio(nombre="Remo con barra", grupo_muscular="espalda", dificultad="intermedio",
+                      equipamiento="Barra", video_url="https://www.youtube.com/watch?v=FWJR5Ve8bnQ"),
+            Ejercicio(nombre="Plancha abdominal", grupo_muscular="abdominales", dificultad="principiante"),
+        ]
+        db.add_all(ejercicios)
+        db.flush()
+        rutina = [
+            ("lunes", ejercicios[0], 4, "10"), ("lunes", ejercicios[3], 3, "40 seg"),
+            ("miercoles", ejercicios[1], 4, "12"), ("viernes", ejercicios[2], 4, "10"),
+        ]
+        for orden, (dia, ej, series, reps) in enumerate(rutina):
+            db.add(PlanEjercicio(plan_id=planes[0].id, ejercicio_id=ej.id, dia=dia,
+                                 series=series, repeticiones=reps, orden=orden))
+
         # ===== 25 SOCIOS CON DATOS REALISTAS =====
-        import random
         random.seed(42)
         nombres = [
             "Martín López", "Lucía Fernández", "Santiago Ruiz", "Valentina Torres",
@@ -135,21 +173,22 @@ def seed():
             "Emilio Navarro", "Alma Ríos", "Dante Figueroa", "Renata Campos", "Thiago Paz",
         ]
 
-        today = date(2026, 3, 17)
+        socios_creados = []
         for i, nombre in enumerate(nombres):
-            plan = random.choice(planes)
+            plan = planes[0] if i == 0 else random.choice(planes)
             alta = today - timedelta(days=random.randint(14, 400))
             socio = Socio(
                 nombre=nombre,
                 dni=f"{random.randint(30, 45)}{random.randint(100000, 999999)}{random.randint(0,9)}",
-                email=f"{nombre.split()[0].lower()}@mail.com",
-                telefono=f"11{random.randint(40000000, 69999999)}",
+                email=f"{_sin_acentos(nombre.split()[0].lower())}@mail.com",
+                telefono=f"351{random.randint(4000000, 6999999)}",
                 fecha_nacimiento=date(random.randint(1984, 2006), random.randint(1, 12), random.randint(1, 28)),
                 fecha_alta=alta,
                 origen=random.choice(["referido", "redes", "calle", "web"]),
             )
             db.add(socio)
             db.flush()
+            socios_creados.append((socio, plan))
 
             # Membresía
             membresia = Membresia(
@@ -187,8 +226,32 @@ def seed():
                 )
                 db.add(asist)
 
+        # ===== RESERVAS DE CLASES (últimas 3 semanas) =====
+        con_clases = [s for s, p in socios_creados if p.incluye_clases]
+        for semanas in range(1, 4):
+            for clase in clases:
+                fecha = today - timedelta(days=(today.weekday() - clase.dia_semana) % 7 + 7 * (semanas - 1))
+                if fecha >= today:
+                    continue
+                for socio in random.sample(con_clases, k=min(len(con_clases), 4)):
+                    db.add(ReservaClase(socio_id=socio.id, clase_id=clase.id, fecha=fecha,
+                                        estado=random.choice(["asistio", "asistio", "no_asistio"])))
+
+        # ===== USUARIO CON ROL SOCIO (vinculado al primer socio) =====
+        primer_socio, _ = socios_creados[0]
+        usuario_socio = Usuario(
+            email=primer_socio.email,
+            password_hash=hash_password("Socio2026!"),
+            nombre=primer_socio.nombre,
+            rol="socio",
+        )
+        db.add(usuario_socio)
+        db.flush()
+        primer_socio.usuario_id = usuario_socio.id
+
         db.commit()
-        print(f"Seed completado: {len(nombres)} socios, {len(planes)} planes, {len(clases)} clases, 3 usuarios")
+        print(f"Seed completado: {len(nombres)} socios, {len(planes)} planes, {len(clases)} clases, "
+              f"{len(ejercicios)} ejercicios, 4 usuarios (uno por rol)")
 
 
 if __name__ == "__main__":

@@ -5,10 +5,15 @@ Sistema integral de gestión y analítica predictiva
 Rediseño completo: tema oscuro, sidebar con iconos,
 cards profesionales, identidad visual Benefit.
 """
-import streamlit as st
-import httpx
+import html
 import os
+from pathlib import Path
 
+import httpx
+import streamlit as st
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 API_URL = os.getenv("API_URL", "http://localhost:8000")
 
 st.set_page_config(
@@ -545,7 +550,8 @@ else:
     user = st.session_state.user
     rol = user.get("rol", "socio")
     menu = get_menu_items(rol)
-    initials = "".join([w[0] for w in user["nombre"].split()[:2]]).upper()
+    initials = html.escape("".join([w[0] for w in user["nombre"].split()[:2]]).upper())
+    nombre_html = html.escape(user["nombre"])
 
     # ── Sidebar ──
     with st.sidebar:
@@ -557,7 +563,7 @@ else:
         <div class="sidebar-user">
             <div class="avatar">{initials}</div>
             <div class="info">
-                <div class="name">{user['nombre']}</div>
+                <div class="name">{nombre_html}</div>
                 <div class="role">{rol}</div>
             </div>
         </div>

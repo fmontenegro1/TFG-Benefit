@@ -73,6 +73,11 @@ def show(api_get=None):
         st.info("No se encontraron socios con esos criterios.")
         return
 
+    st.caption(
+        "📲 Para contactar a los socios en riesgo alto: **Notificaciones → Envío masivo → "
+        "Socios en riesgo alto (Semáforo)**. Cada envío queda registrado en el historial."
+    )
+
     st.divider()
 
     risk_config = {

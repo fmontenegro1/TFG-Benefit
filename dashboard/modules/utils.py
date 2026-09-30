@@ -43,21 +43,6 @@ def render_video(video_url: str = None, video_archivo: str = None, height: int =
         )
 
 
-def _wrap_tick(text, max_chars=13):
-    """Split a label into multi-line HTML so it stays horizontal."""
-    words = str(text).split()
-    lines, current = [], ""
-    for word in words:
-        if current and len(current) + 1 + len(word) > max_chars:
-            lines.append(current)
-            current = word
-        else:
-            current = (current + " " + word).strip() if current else word
-    if current:
-        lines.append(current)
-    return "<br>".join(lines)
-
-
 def plotly_bar(df, x, y, color="#1E90FF", color_map=None, multi_y=None, barmode="group", height=None):
     """Return a Plotly bar figure styled for the Benefit dark theme.
 
@@ -83,25 +68,19 @@ def plotly_bar(df, x, y, color="#1E90FF", color_map=None, multi_y=None, barmode=
     else:
         fig = px.bar(df, x=x, y=y, color_discrete_sequence=[color])
 
-    # Wrap long tick labels into multiple lines so they stay horizontal
-    if x in df.columns:
-        orig_vals = df[x].tolist()
-        wrapped = [_wrap_tick(v) for v in orig_vals]
-        fig.update_xaxes(ticktext=wrapped, tickvals=orig_vals)
-
     layout_kwargs = dict(
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(26,26,30,0.9)",
         font=dict(color="#e8e8ec", family="Outfit, sans-serif", size=12),
         xaxis=dict(
-            tickangle=0,
+            tickangle=-35,
             gridcolor="#2a2a2e",
             linecolor="#2a2a2e",
             title_text="",
             automargin=True,
         ),
         yaxis=dict(gridcolor="#2a2a2e", linecolor="#2a2a2e", title_text=""),
-        margin=dict(l=0, r=0, t=10, b=50),
+        margin=dict(l=0, r=0, t=10, b=70),
         showlegend=bool(multi_y),
         bargap=0.25,
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),

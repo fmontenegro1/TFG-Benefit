@@ -30,3 +30,6 @@ uploads/
 Thumbs.db
 
 .twilio_config.json
+
+# Respaldos locales
+backups/

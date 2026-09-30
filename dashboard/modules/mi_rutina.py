@@ -2,6 +2,8 @@
 Mi rutina — Vista para el rol 'socio'.
 El socio solo ve la rutina de ejercicios asociada a su plan activo, con videos.
 """
+import html
+
 import streamlit as st
 from modules.utils import render_video, DIF_BADGE
 
@@ -12,32 +14,13 @@ def show(api_get):
 
     st.markdown(
         f'<div style="color:#888892; font-size:14px; margin-bottom:20px;">'
-        f'Hola <b style="color:#e8e8ec;">{nombre}</b>, acá podés ver tu rutina de ejercicios.</div>',
+        f'Hola <b style="color:#e8e8ec;">{html.escape(nombre)}</b>, acá podés ver tu rutina de ejercicios.</div>',
         unsafe_allow_html=True,
     )
 
-    # Obtener la membresía activa del socio
-    # Primero necesitamos el socio_id vinculado al usuario
-    # Como el socio está vinculado por usuario_id, buscamos por email
-    user_email = user.get("email", "")
-
-    # Buscar el socio por email
-    rs = api_get("/api/socios", params={"search": user_email, "size": 5})
-    socio = None
-    if rs and rs.status_code == 200:
-        resp = rs.json()
-        items = resp.get("items", []) if isinstance(resp, dict) else resp
-        if items:
-            socio = items[0]
-
-    if not socio:
-        # Intentar con nombre
-        rs = api_get("/api/socios", params={"search": nombre, "size": 5})
-        if rs and rs.status_code == 200:
-            resp = rs.json()
-            items = resp.get("items", []) if isinstance(resp, dict) else resp
-            if items:
-                socio = items[0]
+    # Perfil de socio vinculado al usuario logueado (FK socios.usuario_id)
+    rs = api_get("/api/socios/me")
+    socio = rs.json() if rs and rs.status_code == 200 else None
 
     if not socio:
         st.info(

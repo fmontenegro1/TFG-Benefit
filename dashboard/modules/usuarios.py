@@ -130,13 +130,13 @@ def show(api_get, api_post, api_patch):
                 email  = st.text_input("Email *", placeholder="juan@benefit.com")
             with c2:
                 rol      = st.selectbox("Rol *", ROLES)
-                password = st.text_input("Contraseña *", type="password", placeholder="Mínimo 6 caracteres")
+                password = st.text_input("Contraseña *", type="password", placeholder="Mínimo 8 caracteres")
 
             if st.form_submit_button("✅ Crear usuario", type="primary", use_container_width=True):
                 if not nombre.strip() or not email.strip() or not password.strip():
                     st.error("Nombre, email y contraseña son obligatorios.")
-                elif len(password) < 6:
-                    st.error("La contraseña debe tener al menos 6 caracteres.")
+                elif len(password) < 8:
+                    st.error("La contraseña debe tener al menos 8 caracteres.")
                 else:
                     rr = api_post(
                         "/api/auth/register",

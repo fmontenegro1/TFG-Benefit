@@ -1,27 +1,19 @@
 from uuid import UUID
-from typing import Optional, List
+from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from pydantic import BaseModel
 from app.database import get_db
 from app.models import Usuario
-from app.schemas import LoginRequest, TokenResponse, RegisterRequest, UsuarioResponse
+from app.schemas import LoginRequest, TokenResponse, RegisterRequest, UsuarioResponse, UsuarioUpdate
 from app.auth import hash_password, verify_password, create_token, get_current_user, require_roles
-
-
-class UsuarioUpdate(BaseModel):
-    nombre: Optional[str] = None
-    rol: Optional[str] = None
-    activo: Optional[bool] = None
-    password: Optional[str] = None
 
 router = APIRouter()
 
 
 @router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Usuario).where(Usuario.email == req.email))
+    result = await db.execute(select(Usuario).where(Usuario.email == req.email.lower()))
     user = result.scalar_one_or_none()
     if not user or not verify_password(req.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Credenciales incorrectas")
@@ -37,11 +29,11 @@ async def register(
     db: AsyncSession = Depends(get_db),
     current_user: Usuario = Depends(require_roles("admin"))
 ):
-    existing = await db.execute(select(Usuario).where(Usuario.email == req.email))
+    existing = await db.execute(select(Usuario).where(Usuario.email == req.email.lower()))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email ya registrado")
     user = Usuario(
-        email=req.email,
+        email=req.email.lower(),
         password_hash=hash_password(req.password),
         nombre=req.nombre,
         rol=req.rol,

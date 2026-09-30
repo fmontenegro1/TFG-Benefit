@@ -1,13 +1,23 @@
 from datetime import date, time, datetime
 from decimal import Decimal
-from typing import Optional, List
+from typing import Literal, Optional, List
 from uuid import UUID
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
+
+# Valores de dominio compartidos con los CheckConstraint de los modelos
+Rol = Literal["admin", "recepcionista", "entrenador", "socio"]
+EstadoPago = Literal["pagado", "pendiente", "vencido", "anulado"]
+MetodoPago = Literal["efectivo", "transferencia", "debito", "credito", "mercadopago"]
+TipoAsistencia = Literal["musculacion", "clase", "libre"]
+
+# Política de contraseñas: mínimo 8 caracteres. Se admiten letras, números y
+# caracteres especiales, sin restricción de repetición.
+PASSWORD_MIN_LENGTH = 8
 
 
 # ==================== AUTH ====================
 class LoginRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
 
 class TokenResponse(BaseModel):
@@ -16,10 +26,16 @@ class TokenResponse(BaseModel):
     user: "UsuarioResponse"
 
 class RegisterRequest(BaseModel):
-    email: str
-    password: str = Field(min_length=6)
-    nombre: str
-    rol: str = "recepcionista"
+    email: EmailStr
+    password: str = Field(min_length=PASSWORD_MIN_LENGTH, max_length=72)
+    nombre: str = Field(min_length=1, max_length=100)
+    rol: Rol = "recepcionista"
+
+class UsuarioUpdate(BaseModel):
+    nombre: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    rol: Optional[Rol] = None
+    activo: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=PASSWORD_MIN_LENGTH, max_length=72)
 
 
 # ==================== USUARIOS ====================
@@ -81,8 +97,8 @@ class SocioListResponse(BaseModel):
 class PlanCreate(BaseModel):
     nombre: str
     descripcion: Optional[str] = None
-    precio: Decimal
-    duracion_dias: int = 30
+    precio: Decimal = Field(gt=0)
+    duracion_dias: int = Field(default=30, ge=1)
     incluye_clases: bool = False
     incluye_pt: bool = False
     max_asistencias_semana: Optional[int] = None
@@ -105,7 +121,7 @@ class MembresiaCreate(BaseModel):
     socio_id: UUID
     plan_id: UUID
     fecha_inicio: date
-    precio_pactado: Optional[Decimal] = None
+    precio_pactado: Optional[Decimal] = Field(default=None, gt=0)
     renovacion_auto: bool = False
 
 class MembresiaResponse(BaseModel):
@@ -124,9 +140,15 @@ class MembresiaResponse(BaseModel):
 # ==================== ASISTENCIAS ====================
 class AsistenciaCreate(BaseModel):
     socio_id: UUID
-    tipo: str = "musculacion"
+    tipo: TipoAsistencia = "musculacion"
     clase_id: Optional[UUID] = None
-    metodo_checkin: str = "manual"
+    metodo_checkin: Literal["manual", "qr", "huella", "importado"] = "manual"
+
+    @model_validator(mode="after")
+    def _clase_requerida(self):
+        if self.tipo == "clase" and not self.clase_id:
+            raise ValueError("Para una asistencia de tipo 'clase' se debe indicar clase_id")
+        return self
 
 class AsistenciaResponse(BaseModel):
     id: UUID
@@ -142,16 +164,17 @@ class AsistenciaResponse(BaseModel):
 class PagoCreate(BaseModel):
     socio_id: UUID
     membresia_id: Optional[UUID] = None
-    monto: Decimal
+    monto: Decimal = Field(gt=0)
     fecha_vencimiento: date
-    estado: str = "pendiente"
-    metodo_pago: Optional[str] = None
+    estado: EstadoPago = "pendiente"
+    fecha_pago: Optional[date] = None
+    metodo_pago: Optional[MetodoPago] = None
     concepto: Optional[str] = None
 
 class PagoUpdate(BaseModel):
-    estado: Optional[str] = None
+    estado: Optional[EstadoPago] = None
     fecha_pago: Optional[date] = None
-    metodo_pago: Optional[str] = None
+    metodo_pago: Optional[MetodoPago] = None
     comprobante: Optional[str] = None
 
 class PagoResponse(BaseModel):
@@ -175,7 +198,13 @@ class ClaseCreate(BaseModel):
     dia_semana: int = Field(ge=0, le=6)
     hora_inicio: time
     hora_fin: time
-    capacidad: int
+    capacidad: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _horario_valido(self):
+        if self.hora_fin <= self.hora_inicio:
+            raise ValueError("La hora de fin debe ser posterior a la hora de inicio")
+        return self
 
 class ClaseResponse(BaseModel):
     id: UUID
@@ -207,8 +236,8 @@ class ReservaResponse(BaseModel):
 # ==================== GASTOS ====================
 class GastoCreate(BaseModel):
     concepto: str
-    categoria: str
-    monto: Decimal
+    categoria: Literal["alquiler", "sueldos", "servicios", "equipamiento", "limpieza", "marketing", "otros"]
+    monto: Decimal = Field(gt=0)
     fecha: date
     recurrente: bool = False
 
@@ -234,5 +263,31 @@ class ConfiguracionResponse(BaseModel):
 class ConfiguracionUpdate(BaseModel):
     valor: str
     descripcion: Optional[str] = None
-    categoria: Optional[str] = None
+    categoria: Optional[Literal["gimnasio", "scoring"]] = None
+
+
+# ==================== NOTIFICACIONES ====================
+class NotificacionCreate(BaseModel):
+    socio_id: Optional[UUID] = None
+    telefono: str = Field(min_length=6, max_length=30)
+    plantilla: str = Field(max_length=50)
+    motivo: Optional[str] = Field(default=None, max_length=100)
+    mensaje: str = Field(min_length=1)
+    estado: Literal["enviado", "entregado", "fallido"]
+    twilio_sid: Optional[str] = Field(default=None, max_length=64)
+    error: Optional[str] = Field(default=None, max_length=500)
+
+class NotificacionResponse(BaseModel):
+    id: UUID
+    socio_id: Optional[UUID]
+    telefono: str
+    plantilla: str
+    motivo: Optional[str]
+    mensaje: str
+    estado: str
+    twilio_sid: Optional[str]
+    error: Optional[str]
+    enviado_por: Optional[UUID]
+    created_at: datetime
+    model_config = {"from_attributes": True}
 

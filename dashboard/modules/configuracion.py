@@ -35,8 +35,8 @@ _DEFAULTS = {
         {"clave": "bonus_asistencia_reciente", "valor": "12", "descripcion": "Puntos que se restan del score cuando el socio asistió en los últimos 2 días"},
         {"clave": "peso_vencimiento_hoy",      "valor": "15", "descripcion": "Puntos que se suman al score cuando la membresía ya está vencida"},
         {"clave": "peso_deuda",                "valor": "10", "descripcion": "Puntos que se suman al score cuando el socio tiene deuda pendiente"},
-        {"clave": "umbral_riesgo_alto",        "valor": "70", "descripcion": "Score mínimo para clasificar al socio como riesgo alto de deserción"},
-        {"clave": "umbral_riesgo_medio",       "valor": "40", "descripcion": "Score mínimo para clasificar al socio como riesgo medio de deserción"},
+        {"clave": "umbral_riesgo_alto",        "valor": "70", "descripcion": "Riesgo alto cuando el score es mayor a este valor"},
+        {"clave": "umbral_riesgo_medio",       "valor": "40", "descripcion": "Riesgo medio cuando el score es mayor a este valor (y no supera el umbral alto)"},
     ],
 }
 

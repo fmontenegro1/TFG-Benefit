@@ -241,7 +241,7 @@ class Ejercicio(Base, TimestampMixin):
     descripcion: Mapped[Optional[str]] = mapped_column(Text)
     grupo_muscular: Mapped[str] = mapped_column(String(50), nullable=False)
     video_url: Mapped[Optional[str]] = mapped_column(String(500))  # YouTube/link externo
-    video_archivo: Mapped[Optional[str]] = mapped_column(String(255))  # Archivo subido
+    video_archivo: Mapped[Optional[str]] = mapped_column(String(255))  # Ruta/URL a un archivo de video
     imagen_url: Mapped[Optional[str]] = mapped_column(String(500))
     dificultad: Mapped[str] = mapped_column(String(20), default="intermedio")
     equipamiento: Mapped[Optional[str]] = mapped_column(String(200))
@@ -293,4 +293,28 @@ class Configuracion(Base, TimestampMixin):
 
     __table_args__ = (
         CheckConstraint("categoria IN ('gimnasio', 'scoring')", name="ck_config_categoria"),
+    )
+
+
+# ================================================================
+# NOTIFICACIONES — Historial de mensajes enviados por Twilio
+# ================================================================
+class Notificacion(Base):
+    __tablename__ = "notificaciones"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    socio_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("socios.id"), nullable=True)
+    telefono: Mapped[str] = mapped_column(String(30), nullable=False)
+    plantilla: Mapped[str] = mapped_column(String(50), nullable=False)
+    motivo: Mapped[Optional[str]] = mapped_column(String(100))  # p.ej. "riesgo_alto", "pago_vencido"
+    mensaje: Mapped[str] = mapped_column(Text, nullable=False)
+    estado: Mapped[str] = mapped_column(String(20), nullable=False)
+    twilio_sid: Mapped[Optional[str]] = mapped_column(String(64))
+    error: Mapped[Optional[str]] = mapped_column(String(500))
+    enviado_por: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("usuarios.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("estado IN ('enviado', 'entregado', 'fallido')", name="ck_notificacion_estado"),
+        Index("ix_notificaciones_socio_fecha", "socio_id", "created_at"),
     )

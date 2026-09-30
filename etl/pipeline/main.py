@@ -10,16 +10,24 @@ Extrae de PostgreSQL (transaccional) -> Transforma -> Carga en DuckDB (analític
 """
 
 import os, logging
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
+from pathlib import Path
 import pandas as pd
-import numpy as np
 import duckdb
-from sqlalchemy import create_engine
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("benefit.etl")
-DATABASE_URL = os.getenv("DATABASE_URL_SYNC", "postgresql://postgres:admin@localhost:5432/benefit")
-DUCKDB_PATH = os.getenv("DUCKDB_PATH", "./warehouse.duckdb")
+
+ROOT_DIR = Path(__file__).resolve().parents[2]
+load_dotenv(ROOT_DIR / ".env")
+
+DATABASE_URL = os.getenv("DATABASE_URL_SYNC")  # obligatoria, se define en .env
+# Ruta del warehouse: relativa a la raíz del repo si no es absoluta
+DUCKDB_PATH = str((ROOT_DIR / os.getenv("DUCKDB_PATH", "etl/warehouse.duckdb")).resolve())
+# Zona horaria del gimnasio: las horas pico y los "días sin asistir" se calculan en hora local
+TZ_LOCAL = "America/Argentina/Cordoba"
 GYM_CONFIG = {
     "capacidad_maxima":    80,
     "hora_apertura":        6,
@@ -87,22 +95,46 @@ RECOMENDACIONES_TEMPLATES = {
 }
 
 
-def to_utc(val):
-    """Convierte cualquier fecha/timestamp a UTC timezone-aware."""
+def to_local(val):
+    """Convierte una fecha/timestamp a la hora local del gimnasio (timezone-aware)."""
     if val is None:
-        return pd.Timestamp.now(tz="UTC")
+        return pd.Timestamp.now(tz=TZ_LOCAL)
     ts = pd.to_datetime(val)
     if ts.tzinfo is None:
-        return ts.tz_localize("UTC")
-    return ts.tz_convert("UTC")
+        return ts.tz_localize(TZ_LOCAL)
+    return ts.tz_convert(TZ_LOCAL)
 
 
-def series_to_utc(series):
-    """Convierte una serie de fechas a UTC."""
-    s = pd.to_datetime(series, errors="coerce")
+def series_to_local(series):
+    """Convierte una serie de fechas a la hora local del gimnasio."""
+    s = pd.to_datetime(series, errors="coerce", utc=False)
     if s.dt.tz is None:
-        return s.dt.tz_localize("UTC")
-    return s.dt.tz_convert("UTC")
+        return s.dt.tz_localize(TZ_LOCAL)
+    return s.dt.tz_convert(TZ_LOCAL)
+
+
+def now_local():
+    return pd.Timestamp.now(tz=TZ_LOCAL)
+
+
+def actualizar_estados(engine):
+    """Etapa 0 — cierre diario en PostgreSQL.
+
+    Persiste la vigencia automática: las membresías activas cuya fecha de fin ya
+    pasó pasan a "vencida" y los pagos pendientes con vencimiento pasado pasan a
+    "vencido". Es la única escritura del pipeline sobre la base transaccional.
+    """
+    logger.info("ETAPA 0 — ACTUALIZACIÓN DE ESTADOS (vigencia)")
+    with engine.begin() as conn:
+        m = conn.execute(text(
+            "UPDATE membresias SET estado = 'vencida' "
+            "WHERE estado = 'activa' AND fecha_fin < CURRENT_DATE"
+        )).rowcount
+        p = conn.execute(text(
+            "UPDATE pagos SET estado = 'vencido' "
+            "WHERE estado = 'pendiente' AND fecha_vencimiento < CURRENT_DATE"
+        )).rowcount
+    logger.info(f"  membresías vencidas: {m} | pagos vencidos: {p}")
 
 
 def extract(engine):
@@ -151,7 +183,7 @@ def transform(tables):
     pagos = tables.get("pagos", pd.DataFrame())
     membresias = tables.get("membresias", pd.DataFrame())
     reservas = tables.get("reservas_clases", pd.DataFrame())
-    today = pd.Timestamp.now(tz="UTC")
+    today = now_local()
     features = []
 
     for _, socio in socios.iterrows():
@@ -159,15 +191,16 @@ def transform(tables):
         f = {"socio_id": sid, "socio_nombre": socio.get("nombre", ""), "fecha_calculo": date.today()}
 
         # Antigüedad
-        fecha_alta = to_utc(socio.get("fecha_alta"))
-        f["dias_como_socio"] = max(1, (today - fecha_alta).days)
+        fecha_alta = to_local(socio.get("fecha_alta"))
+        f["dias_como_socio"] = max(1, (today.normalize() - fecha_alta.normalize()).days)
         f["meses_como_socio"] = round(f["dias_como_socio"] / 30.0, 1)
 
         # Asistencias
         mis_a = asistencias[asistencias["socio_id"] == sid] if not asistencias.empty else pd.DataFrame()
         if not mis_a.empty and "fecha_hora" in mis_a.columns:
-            fechas = series_to_utc(mis_a["fecha_hora"])
-            f["dias_sin_asistir"] = max(0, (today - fechas.max()).days)
+            fechas = series_to_local(mis_a["fecha_hora"])
+            # Días calendario desde la última asistencia (en hora local)
+            f["dias_sin_asistir"] = max(0, (today.normalize() - fechas.max().normalize()).days)
             f["visitas_ultimos_7d"] = int((fechas >= today - timedelta(days=7)).sum())
             f["visitas_ultimos_30d"] = int((fechas >= today - timedelta(days=30)).sum())
             sa = (fechas >= today - timedelta(days=7)).sum()
@@ -182,7 +215,7 @@ def transform(tables):
         # Reservas de clases
         mis_r = reservas[reservas["socio_id"] == sid] if not reservas.empty else pd.DataFrame()
         if not mis_r.empty:
-            fechas_r = series_to_utc(mis_r["fecha"])
+            fechas_r = series_to_local(mis_r["fecha"])
             r30 = mis_r[fechas_r >= today - timedelta(days=30)]
             f["clases_reservadas_30d"] = len(r30)
             f["clases_asistidas_30d"] = int((r30["estado"] == "asistio").sum()) if "estado" in r30.columns else 0
@@ -203,10 +236,10 @@ def transform(tables):
         # Membresía
         mis_m = membresias[membresias["socio_id"] == sid] if not membresias.empty else pd.DataFrame()
         if not mis_m.empty:
-            act = mis_m[mis_m["estado"] == "activa"]
+            act = mis_m[mis_m["estado"] == "activa"].sort_values("fecha_fin")
             if not act.empty:
-                fecha_fin = to_utc(act.iloc[-1]["fecha_fin"])
-                f["dias_para_vencimiento"] = max(0, (fecha_fin - today).days)
+                fecha_fin = to_local(act.iloc[-1]["fecha_fin"])
+                f["dias_para_vencimiento"] = max(0, (fecha_fin.normalize() - today.normalize()).days)
                 f["precio_membresia"] = float(act.iloc[-1].get("precio_pactado", 0))
                 f["membresia_estado"] = "activa"
             else:
@@ -222,69 +255,90 @@ def transform(tables):
     return df
 
 
+def calcular_score(row, cfg=None):
+    """Score de riesgo de deserción de UN socio (0 a 100).
+
+    Modelo de reglas ponderadas: parte de un puntaje base y suma o resta puntos
+    según seis factores de comportamiento. Los puntos y umbrales vienen de
+    SCORING_CONFIG (editables desde el módulo Configuración).
+    """
+    cfg = cfg or SCORING_CONFIG
+    score = cfg["score_base"]
+
+    # 1) Días sin asistir (+28 / +20 / +10 / -12)
+    dias_inactivo = row.get("dias_sin_asistir", 0)
+    inact = cfg["inactividad"]
+    if dias_inactivo > inact["muy_alta"]["umbral"]:
+        score += inact["muy_alta"]["puntos"]
+    elif dias_inactivo > inact["alta"]["umbral"]:
+        score += inact["alta"]["puntos"]
+    elif dias_inactivo > inact["media"]["umbral"]:
+        score += inact["media"]["puntos"]
+    elif dias_inactivo <= inact["baja"]["umbral"]:
+        score -= inact["baja"]["bonus"]
+
+    # 2) Días para el vencimiento de la membresía (+15 / +10 / +5 / -5)
+    dias_vencimiento = row.get("dias_para_vencimiento", 0)
+    venc = cfg["vencimiento"]
+    if dias_vencimiento == 0:
+        score += venc["vencida"]["puntos"]
+    elif dias_vencimiento <= venc["critica"]["umbral"]:
+        score += venc["critica"]["puntos"]
+    elif dias_vencimiento <= venc["proxima"]["umbral"]:
+        score += venc["proxima"]["puntos"]
+    elif dias_vencimiento > venc["lejana"]["umbral"]:
+        score -= venc["lejana"]["bonus"]
+
+    # 3) Tendencia de visitas semana actual vs anterior (+12 / -8)
+    tendencia = row.get("tendencia_visitas", 0)
+    tend = cfg["tendencia"]
+    if tendencia < tend["negativa"]["umbral"]:
+        score += tend["negativa"]["puntos"]
+    elif tendencia > tend["positiva"]["umbral"]:
+        score -= tend["positiva"]["bonus"]
+
+    # 4) Deuda pendiente (+10)
+    if row.get("tiene_deuda", False):
+        score += cfg["deuda"]["puntos"]
+
+    # 5) Ratio de asistencia a clases reservadas (+8), solo si reservó clases
+    ratio_clases = row.get("ratio_asistencia_clases", 0)
+    if ratio_clases < cfg["ratio_clases"]["umbral"] and row.get("clases_reservadas_30d", 0) > 0:
+        score += cfg["ratio_clases"]["puntos"]
+
+    # 6) Antigüedad en meses (+8 socio nuevo / -5 socio veterano)
+    meses_socio = row.get("meses_como_socio", 0)
+    antig = cfg["antiguedad"]
+    if meses_socio < antig["nuevo"]["umbral"]:
+        score += antig["nuevo"]["puntos"]
+    elif meses_socio > antig["veterano"]["umbral"]:
+        score -= antig["veterano"]["bonus"]
+
+    # Acotado al rango 0-100
+    return max(0, min(100, round(score)))
+
+
+def clasificar_riesgo(score, cfg=None):
+    """alto: > 70 | medio: 41 a 70 | bajo: <= 40 (con los umbrales por defecto)."""
+    niveles = (cfg or SCORING_CONFIG)["nivel_riesgo"]
+    if score > niveles["alto"]:
+        return "alto"
+    if score > niveles["medio"]:
+        return "medio"
+    return "bajo"
+
+
 def score_churn(df):
-    logger.info("ETAPA 4 — ML SCORING")
-    cfg = SCORING_CONFIG
-
-    def calc(row):
-        score = cfg["score_base"]
-
-        dias_inactivo = row.get("dias_sin_asistir", 0)
-        inact = cfg["inactividad"]
-        if dias_inactivo > inact["muy_alta"]["umbral"]:
-            score += inact["muy_alta"]["puntos"]
-        elif dias_inactivo > inact["alta"]["umbral"]:
-            score += inact["alta"]["puntos"]
-        elif dias_inactivo > inact["media"]["umbral"]:
-            score += inact["media"]["puntos"]
-        elif dias_inactivo <= inact["baja"]["umbral"]:
-            score -= inact["baja"]["bonus"]
-
-        dias_vencimiento = row.get("dias_para_vencimiento", 0)
-        venc = cfg["vencimiento"]
-        if dias_vencimiento == 0:
-            score += venc["vencida"]["puntos"]
-        elif dias_vencimiento <= venc["critica"]["umbral"]:
-            score += venc["critica"]["puntos"]
-        elif dias_vencimiento <= venc["proxima"]["umbral"]:
-            score += venc["proxima"]["puntos"]
-        elif dias_vencimiento > venc["lejana"]["umbral"]:
-            score -= venc["lejana"]["bonus"]
-
-        tendencia = row.get("tendencia_visitas", 0)
-        tend = cfg["tendencia"]
-        if tendencia < tend["negativa"]["umbral"]:
-            score += tend["negativa"]["puntos"]
-        elif tendencia > tend["positiva"]["umbral"]:
-            score -= tend["positiva"]["bonus"]
-
-        if row.get("tiene_deuda", False):
-            score += cfg["deuda"]["puntos"]
-
-        ratio_clases = row.get("ratio_asistencia_clases", 0)
-        if ratio_clases < cfg["ratio_clases"]["umbral"] and row.get("clases_reservadas_30d", 0) > 0:
-            score += cfg["ratio_clases"]["puntos"]
-
-        meses_socio = row.get("meses_como_socio", 0)
-        antig = cfg["antiguedad"]
-        if meses_socio < antig["nuevo"]["umbral"]:
-            score += antig["nuevo"]["puntos"]
-        elif meses_socio > antig["veterano"]["umbral"]:
-            score -= antig["veterano"]["bonus"]
-
-        return max(0, min(100, round(score)))
-
-    df["risk_score"] = df.apply(calc, axis=1)
-    niveles = cfg["nivel_riesgo"]
-    df["risk_level"] = df["risk_score"].apply(
-        lambda score: "alto" if score > niveles["alto"] else "medio" if score > niveles["medio"] else "bajo"
-    )
+    """Aplica el scoring de deserción a todos los socios del DataFrame de features."""
+    logger.info("ETAPA 4 — SCORING DE DESERCIÓN (reglas ponderadas)")
+    df["risk_score"] = df.apply(calcular_score, axis=1)
+    df["risk_level"] = df["risk_score"].apply(clasificar_riesgo)
     logger.info(f"  Alto: {(df['risk_level']=='alto').sum()} | Medio: {(df['risk_level']=='medio').sum()} | Bajo: {(df['risk_level']=='bajo').sum()}")
     return df
 
 
 def generate_recommendations(df, tables):
-    logger.info("ETAPA 5 — RECOMENDACIONES IA")
+    logger.info("ETAPA 5 — ACCIONES SUGERIDAS (plantillas por nivel de riesgo)")
     names = {}
     sa = tables.get("socios_activos", pd.DataFrame())
     if not sa.empty:
@@ -346,16 +400,16 @@ def _calcular_kpis_retencion(df_metricas, tables):
 
 
 def _calcular_kpis_capacidad(asistencias, config):
-    today = pd.Timestamp.now(tz="UTC")
+    today = now_local()
     hora_pico = 18
     cantidad_pico = 0
     ociosas = 0
 
     if not asistencias.empty and "fecha_hora" in asistencias.columns:
-        fechas_asist = series_to_utc(asistencias["fecha_hora"])
+        fechas_asist = series_to_local(asistencias["fecha_hora"])
         asistencias_ultimo_mes = asistencias[fechas_asist >= today - timedelta(days=config["ventana_dias"])]
         if not asistencias_ultimo_mes.empty:
-            fechas_ultimo_mes = series_to_utc(asistencias_ultimo_mes["fecha_hora"])
+            fechas_ultimo_mes = series_to_local(asistencias_ultimo_mes["fecha_hora"])
             dias_unicos = fechas_ultimo_mes.dt.date.nunique()
             conteo_por_hora = fechas_ultimo_mes.dt.hour.value_counts()
             hora_pico = int(conteo_por_hora.idxmax())
@@ -376,7 +430,7 @@ def _calcular_kpis_financieros(pagos, gastos, membresias_activas, df_metricas):
     total = len(df_metricas)
     socios_riesgo = int((df_metricas["risk_level"] == "alto").sum())
     asisten = int(df_metricas["asistio_ultimo_mes"].sum())
-    today = pd.Timestamp.now(tz="UTC")
+    today = now_local()
 
     mrr = float(membresias_activas["precio_pactado"].astype(float).sum()) if not membresias_activas.empty and "precio_pactado" in membresias_activas.columns else 0.0
 
@@ -384,7 +438,7 @@ def _calcular_kpis_financieros(pagos, gastos, membresias_activas, df_metricas):
     if not pagos.empty and "fecha_pago" in pagos.columns:
         fechas_pago = pd.to_datetime(pagos["fecha_pago"], errors="coerce")
         if fechas_pago.dt.tz is None:
-            fechas_pago = fechas_pago.dt.tz_localize("UTC")
+            fechas_pago = fechas_pago.dt.tz_localize(TZ_LOCAL)
         pagos_mes = pagos[(pagos["estado"] == "pagado") & (fechas_pago >= today - timedelta(days=30))]
         if not pagos_mes.empty:
             ing_mes = float(pagos_mes["monto"].astype(float).sum())
@@ -396,7 +450,7 @@ def _calcular_kpis_financieros(pagos, gastos, membresias_activas, df_metricas):
     if not gastos.empty:
         fechas_gasto = pd.to_datetime(gastos["fecha"], errors="coerce")
         if fechas_gasto.dt.tz is None:
-            fechas_gasto = fechas_gasto.dt.tz_localize("UTC")
+            fechas_gasto = fechas_gasto.dt.tz_localize(TZ_LOCAL)
         gastos_periodo = gastos[(fechas_gasto >= today - timedelta(days=30)) | (gastos["recurrente"] == True)]
         if not gastos_periodo.empty:
             g_mes = float(gastos_periodo["monto"].astype(float).sum())
@@ -439,7 +493,7 @@ def load_to_warehouse(df_metricas, tables):
     dl["socio_id"] = dl["socio_id"].astype(str)
     cols = "fecha_calculo, socio_id, socio_nombre, dias_como_socio, meses_como_socio, dias_sin_asistir, visitas_ultimos_7d, visitas_ultimos_30d, tendencia_visitas, clases_reservadas_30d, clases_asistidas_30d, ratio_asistencia_clases, tiene_deuda, dias_para_vencimiento, ltv, ticket_promedio_socio, precio_membresia, membresia_estado, hora_preferida, variacion_horario, asistio_ultimo_mes, risk_score, risk_level, recomendacion"
     dl = dl[cols.split(", ")]
-    con.execute("INSERT INTO fact_socio_metricas SELECT * FROM dl")
+    con.execute("INSERT INTO fact_socio_metricas BY NAME SELECT * FROM dl")
     logger.info(f"  fact_socio_metricas: {len(dl)} registros")
 
     # KPIs diarios — calculados por dimensión y mergeados
@@ -452,7 +506,7 @@ def load_to_warehouse(df_metricas, tables):
         df_metricas,
     )
     kpi = pd.DataFrame([{"fecha": td, **kpis_retencion, **kpis_capacidad, **kpis_financieros}])
-    con.execute("INSERT INTO fact_kpis_diarios SELECT * FROM kpi")
+    con.execute("INSERT INTO fact_kpis_diarios BY NAME SELECT * FROM kpi")
     logger.info(
         f"  KPIs: Churn {kpis_retencion['tasa_churn_mensual']:.1%} | "
         f"Ret {kpis_retencion['tasa_retencion']:.1%} | "
@@ -462,12 +516,12 @@ def load_to_warehouse(df_metricas, tables):
 
     # Ocupación horaria
     asist = tables.get("asistencias", pd.DataFrame())
-    today = pd.Timestamp.now(tz="UTC")
+    today = now_local()
     if not asist.empty and "fecha_hora" in asist.columns:
-        fechas_asist = series_to_utc(asist["fecha_hora"])
+        fechas_asist = series_to_local(asist["fecha_hora"])
         asistencias_ultimo_mes = asist[fechas_asist >= today - timedelta(days=GYM_CONFIG["ventana_dias"])]
         if not asistencias_ultimo_mes.empty:
-            fechas_ultimo_mes = series_to_utc(asistencias_ultimo_mes["fecha_hora"])
+            fechas_ultimo_mes = series_to_local(asistencias_ultimo_mes["fecha_hora"])
             dias_unicos = fechas_ultimo_mes.dt.date.nunique()
             rows = []
             for h in range(GYM_CONFIG["hora_apertura"], GYM_CONFIG["hora_cierre"]):
@@ -476,7 +530,7 @@ def load_to_warehouse(df_metricas, tables):
                 occ = round(avg / GYM_CONFIG["capacidad_maxima"], 4)
                 rows.append({"fecha": td, "hora": h, "asistencias": avg, "capacidad_maxima": GYM_CONFIG["capacidad_maxima"], "ocupacion": occ})
             occ_df = pd.DataFrame(rows)
-            con.execute("INSERT INTO fact_ocupacion_horaria SELECT * FROM occ_df")
+            con.execute("INSERT INTO fact_ocupacion_horaria BY NAME SELECT * FROM occ_df")
             logger.info(f"  fact_ocupacion_horaria: {len(rows)} franjas")
 
     # Stats por clase
@@ -491,7 +545,7 @@ def load_to_warehouse(df_metricas, tables):
             clases_rows.append({"fecha": td, "clase_nombre": clase["nombre"], "asistencia_promedio": avg, "capacidad": int(clase["capacidad"]), "ocupacion": round(avg / max(int(clase["capacidad"]), 1), 4)})
         if clases_rows:
             cls_df = pd.DataFrame(clases_rows)
-            con.execute("INSERT INTO fact_clases_stats SELECT * FROM cls_df")
+            con.execute("INSERT INTO fact_clases_stats BY NAME SELECT * FROM cls_df")
             logger.info(f"  fact_clases_stats: {len(clases_rows)} clases")
 
     # Retención por plan
@@ -506,7 +560,7 @@ def load_to_warehouse(df_metricas, tables):
             planes_rows.append({"fecha": td, "plan_id": str(plan["id"]), "plan_nombre": plan["nombre"], "socios_total": total_plan, "socios_renovaron": activas_plan, "tasa_retencion": round(activas_plan / max(total_plan, 1), 4)})
         if planes_rows:
             plan_df = pd.DataFrame(planes_rows)
-            con.execute("INSERT INTO fact_retencion_plan SELECT * FROM plan_df")
+            con.execute("INSERT INTO fact_retencion_plan BY NAME SELECT * FROM plan_df")
             logger.info(f"  fact_retencion_plan: {len(planes_rows)} planes")
 
     # Gastos mensuales (para gráficos de distribución por categoría)
@@ -516,7 +570,7 @@ def load_to_warehouse(df_metricas, tables):
         gm["fecha"] = td
         gm["monto"] = gm["monto"].astype(float)
         gm = gm[["fecha", "categoria", "concepto", "monto", "recurrente"]]
-        con.execute("INSERT INTO gastos_mensuales SELECT * FROM gm")
+        con.execute("INSERT INTO gastos_mensuales BY NAME SELECT * FROM gm")
         logger.info(f"  gastos_mensuales: {len(gm)} registros")
 
     con.close()
@@ -527,7 +581,11 @@ def run_pipeline():
     logger.info("=" * 55)
     logger.info("  BENEFIT — Pipeline ETL de analítica predictiva")
     logger.info("=" * 55)
+    if not DATABASE_URL:
+        logger.error("Falta DATABASE_URL_SYNC en el archivo .env (ver .env.example)")
+        return False
     engine = create_engine(DATABASE_URL)
+    actualizar_estados(engine)
 
     # Leer configuración dinámica desde PostgreSQL con fallback a defaults
     try:

@@ -1,4 +1,5 @@
 import math
+from datetime import date
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,7 +7,7 @@ from sqlalchemy import select, func, or_
 from app.database import get_db
 from app.models import Socio, Usuario
 from app.schemas import SocioCreate, SocioUpdate, SocioResponse, SocioListResponse
-from app.auth import get_current_user, require_roles
+from app.auth import require_roles, get_socio_de_usuario, STAFF_ROLES
 
 router = APIRouter()
 
@@ -18,7 +19,7 @@ async def list_socios(
     search: str = Query(None),
     activo: bool = Query(None),
     db: AsyncSession = Depends(get_db),
-    user: Usuario = Depends(get_current_user),
+    user: Usuario = Depends(require_roles(*STAFF_ROLES)),
 ):
     query = select(Socio)
     count_query = select(func.count(Socio.id))
@@ -44,6 +45,18 @@ async def list_socios(
     return SocioListResponse(items=items, total=total, page=page, pages=math.ceil(total / size))
 
 
+@router.get("/me", response_model=SocioResponse)
+async def get_mi_socio(
+    db: AsyncSession = Depends(get_db),
+    user: Usuario = Depends(require_roles("socio")),
+):
+    """Perfil de socio del usuario logueado (rol socio)."""
+    socio = await get_socio_de_usuario(user, db)
+    if not socio:
+        raise HTTPException(status_code=404, detail="No hay un socio vinculado a este usuario")
+    return SocioResponse.model_validate(socio)
+
+
 @router.post("", response_model=SocioResponse, status_code=201)
 async def create_socio(
     data: SocioCreate,
@@ -62,7 +75,7 @@ async def create_socio(
 
 
 @router.get("/{socio_id}", response_model=SocioResponse)
-async def get_socio(socio_id: UUID, db: AsyncSession = Depends(get_db), user: Usuario = Depends(get_current_user)):
+async def get_socio(socio_id: UUID, db: AsyncSession = Depends(get_db), user: Usuario = Depends(require_roles(*STAFF_ROLES))):
     result = await db.execute(select(Socio).where(Socio.id == socio_id))
     socio = result.scalar_one_or_none()
     if not socio:
@@ -80,6 +93,10 @@ async def update_socio(
     socio = result.scalar_one_or_none()
     if not socio:
         raise HTTPException(status_code=404, detail="Socio no encontrado")
+    if data.dni and data.dni != socio.dni:
+        existing = await db.execute(select(Socio).where(Socio.dni == data.dni, Socio.id != socio_id))
+        if existing.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="DNI ya registrado")
     for field, value in data.model_dump(exclude_none=True).items():
         setattr(socio, field, value)
     await db.flush()
@@ -95,7 +112,8 @@ async def delete_socio(
     socio = result.scalar_one_or_none()
     if not socio:
         raise HTTPException(status_code=404, detail="Socio no encontrado")
+    # Baja lógica: se conserva el registro (historial de pagos, asistencias y
+    # scoring) y se marca como inactivo con su fecha de baja.
     socio.activo = False
-    from datetime import date
     socio.fecha_baja = date.today()
     return {"detail": "Socio dado de baja"}

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.config import get_settings
 from app.database import get_db
-from app.models import Usuario
+from app.models import Usuario, Socio
 
 settings = get_settings()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -59,3 +59,27 @@ def require_roles(*roles: str):
             raise HTTPException(status_code=403, detail=f"Se requiere rol: {', '.join(roles)}")
         return user
     return checker
+
+
+# Roles del personal del gimnasio (todo excepto "socio")
+STAFF_ROLES = ("admin", "recepcionista", "entrenador")
+
+
+async def get_socio_de_usuario(user: Usuario, db: AsyncSession) -> Optional[Socio]:
+    """Devuelve el socio vinculado a un usuario con rol 'socio'.
+
+    Se busca por la FK socios.usuario_id; si todavía no está vinculado, se busca
+    un socio activo con el mismo email y se lo vincula.
+    """
+    result = await db.execute(select(Socio).where(Socio.usuario_id == user.id))
+    socio = result.scalar_one_or_none()
+    if socio:
+        return socio
+    result = await db.execute(
+        select(Socio).where(Socio.email.ilike(user.email), Socio.usuario_id.is_(None), Socio.activo == True)
+    )
+    candidatos = result.scalars().all()
+    if len(candidatos) == 1:
+        candidatos[0].usuario_id = user.id
+        return candidatos[0]
+    return None

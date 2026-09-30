@@ -81,12 +81,7 @@ def show(api_get, api_post):
                 equipamiento = st.text_input("Equipamiento", placeholder="Barra, banco plano, discos")
             with col2:
                 st.markdown("**Video demostrativo**")
-                video_opcion = st.radio("Tipo", ["Link de YouTube / URL", "Subir archivo"], horizontal=True)
-                if video_opcion == "Link de YouTube / URL":
-                    video_url = st.text_input("URL del video", placeholder="https://youtube.com/watch?v=...")
-                else:
-                    video_url = None
-                    st.file_uploader("Subir video", type=["mp4", "mov", "avi"])
+                video_url = st.text_input("URL del video (YouTube o enlace directo)", placeholder="https://youtube.com/watch?v=...")
                 imagen_url = st.text_input("URL de imagen (opcional)")
 
             descripcion = st.text_area("Descripción / instrucciones", placeholder="Acostarse en el banco...")

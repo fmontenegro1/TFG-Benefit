@@ -1,26 +1,32 @@
 """Router de ejercicios y rutinas con video."""
 from uuid import UUID
-from typing import List, Optional
+from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_
 from sqlalchemy.orm import selectinload
 from app.database import get_db
-from app.models import Ejercicio, PlanEjercicio, Usuario
+from app.models import Ejercicio, Plan, PlanEjercicio, Usuario
 from app.auth import get_current_user, require_roles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 router = APIRouter()
 
+GrupoMuscular = Literal["pecho", "espalda", "hombros", "biceps", "triceps", "piernas",
+                        "gluteos", "abdominales", "cardio", "cuerpo_completo"]
+Dificultad = Literal["principiante", "intermedio", "avanzado"]
+DiaSemana = Literal["lunes", "martes", "miercoles", "jueves", "viernes", "sabado", "domingo"]
+ORDEN_DIAS = {d: i for i, d in enumerate(DiaSemana.__args__)}
+
 
 class EjercicioCreate(BaseModel):
-    nombre: str
-    grupo_muscular: str
+    nombre: str = Field(min_length=1, max_length=150)
+    grupo_muscular: GrupoMuscular
     descripcion: Optional[str] = None
     video_url: Optional[str] = None
     video_archivo: Optional[str] = None
     imagen_url: Optional[str] = None
-    dificultad: str = "intermedio"
+    dificultad: Dificultad = "intermedio"
     equipamiento: Optional[str] = None
 
 class EjercicioResponse(BaseModel):
@@ -39,11 +45,11 @@ class EjercicioResponse(BaseModel):
 class RutinaItemCreate(BaseModel):
     plan_id: UUID
     ejercicio_id: UUID
-    dia: str
-    series: int = 3
+    dia: DiaSemana
+    series: int = Field(default=3, ge=1, le=20)
     repeticiones: str = "12"
-    descanso_seg: int = 60
-    orden: int = 0
+    descanso_seg: int = Field(default=60, ge=0, le=600)
+    orden: int = Field(default=0, ge=0)
     notas: Optional[str] = None
 
 class RutinaItemResponse(BaseModel):
@@ -96,6 +102,10 @@ async def add_to_rutina(
     db: AsyncSession = Depends(get_db),
     user: Usuario = Depends(require_roles("admin", "entrenador")),
 ):
+    if not (await db.execute(select(Plan.id).where(Plan.id == data.plan_id))).scalar_one_or_none():
+        raise HTTPException(404, "Plan no encontrado")
+    if not (await db.execute(select(Ejercicio.id).where(Ejercicio.id == data.ejercicio_id))).scalar_one_or_none():
+        raise HTTPException(404, "Ejercicio no encontrado")
     item = PlanEjercicio(**data.model_dump(exclude_none=True))
     db.add(item)
     await db.flush()
@@ -118,6 +128,6 @@ async def get_rutina(
         select(PlanEjercicio)
         .where(PlanEjercicio.plan_id == plan_id)
         .options(selectinload(PlanEjercicio.ejercicio))
-        .order_by(PlanEjercicio.dia, PlanEjercicio.orden)
     )
-    return [RutinaItemResponse.model_validate(item) for item in result.scalars().all()]
+    items = sorted(result.scalars().all(), key=lambda i: (ORDEN_DIAS.get(i.dia, 7), i.orden))
+    return [RutinaItemResponse.model_validate(item) for item in items]
